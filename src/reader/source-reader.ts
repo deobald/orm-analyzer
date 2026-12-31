@@ -3,7 +3,7 @@ import { type Gap, gapAt } from "../findings.ts";
 import type { MigrationStep, QuerySite, Source } from "../query-site.ts";
 import { asTableStep, BuilderDefinitions } from "./builder-definitions.ts";
 import { FileSymbols } from "./file-symbols.ts";
-import { describeShape, parseTableReference } from "./query-shape.ts";
+import { QueryChain } from "./query-chain.ts";
 import {
   type ChainStep,
   callChain,
@@ -12,7 +12,6 @@ import {
   isInlineFunction,
   locationAt,
   locationOf,
-  staticNames,
   walk,
 } from "./syntax.ts";
 
@@ -21,11 +20,6 @@ export type ReaderOptions = { clients?: readonly string[]; bindings?: ReadonlyMa
 /** Everything recognized in one file. Gaps mark the places the reader could not follow. */
 export type FileAnalysis = { queries: QuerySite[]; migrations: MigrationStep[]; gaps: Gap[] };
 
-const TABLE_METHODS = ["from", "table", "into"];
-const QUERY_METHODS = ["select", "where", "insert", "update", "delete"];
-const WRITE_OPERATIONS = ["insert", "update", "delete", "del", "increment", "decrement", "truncate"];
-const TERMINAL_METHODS = ["first", "then", "limit", "stream"];
-const BOUNDING_METHODS = ["first", "limit", "count", "countDistinct", "min", "max", "sum", "avg", "exists", "stream"];
 const COLLECTION_CALLBACKS = ["map", "forEach", "flatMap", "reduce"];
 const DESTRUCTIVE_TABLE_OPERATIONS = ["dropTable", "dropTableIfExists", "renameTable"];
 const DESTRUCTIVE_COLUMN_OPERATIONS = [
@@ -113,61 +107,12 @@ class SourceFileReader {
   }
 
   private inspectQuery(call: ts.CallExpression, steps: ChainStep[], client: string) {
-    const at = locationOf(call);
-    const reportGap = (reason: string) => this.gaps.push(gapAt(at, reason));
-
-    const tableStep = steps.find((step) => TABLE_METHODS.includes(step.name));
-    if (!tableStep) return reportUnreadable(steps, reportGap);
-    const tableText = this.symbols.literal(tableStep.args[0]);
-    if (!tableText) return reportGap("Dynamic table");
-
-    const table = parseTableReference(tableText);
-    const schemaStep = steps.find((step) => step.name === "withSchema");
-    const schema = this.symbols.literal(schemaStep?.args[0]);
-    const dynamicSchema = Boolean(schemaStep && !schema);
-    if (dynamicSchema) reportGap("Dynamic schema");
-    const methods = steps.map((step) => step.name);
-    if (methods.some((method) => /raw$/i.test(method))) reportGap("Raw expression");
-
-    const operation = methods.find((method) => WRITE_OPERATIONS.includes(method)) ?? "select";
-    const shape = describeShape(steps, table, this.symbols, reportGap);
-    const context = enclosingContext(call, client);
-    const incomplete =
-      ts.isVariableDeclaration(call.parent) &&
-      operation === "select" &&
-      !methods.some((method) => TERMINAL_METHODS.includes(method));
-    if (incomplete) reportGap("Stored builder may be extended elsewhere");
-    const firstColumnOf = (method: string) => staticNames(steps.find((step) => step.name === method)?.args[0])[0];
-
-    // Property order is the published JSON order.
-    this.queries.push({
-      ...at,
-      scope: context.scope,
-      inLoop: context.inLoop,
-      transaction: context.transaction || client === "trx" || methods.includes("transacting"),
-      dynamicSchema,
-      projections: shape.projections,
-      writes: shape.writes,
-      lookups: shape.lookups,
-      methods,
-      incomplete,
-      distinct: firstColumnOf("distinctOn"),
-      order: firstColumnOf("orderBy"),
-      table: schema ? `${schema}.${table.name}` : table.name,
-      columns: shape.columns,
-      joins: shape.joins,
-      operation,
-      filtered: shape.filtered,
-      wildcard: shape.wildcard,
-      bounded: methods.some((method) => BOUNDING_METHODS.includes(method)),
-    });
+    const chain = new QueryChain(steps, this.symbols);
+    const location = locationOf(call);
+    const context = { ...location, ...enclosingContext(call, client) };
+    const query = chain.read(call, context, (reason) => this.gaps.push(gapAt(location, reason)));
+    if (query) this.queries.push(query);
   }
-}
-
-/** A chain without a table step is either raw SQL or a builder the reader cannot trace. */
-function reportUnreadable(steps: ChainStep[], reportGap: (reason: string) => void) {
-  if (steps.some((step) => step.name === "raw")) reportGap("Raw expression");
-  else if (steps.some((step) => QUERY_METHODS.includes(step.name))) reportGap("Unresolved builder");
 }
 
 /**
@@ -190,7 +135,7 @@ function isCallTo(node: ts.Node, methods: readonly string[]) {
 /** Where a query runs: in which function, whether inside a loop, and whether inside a transaction for its client. */
 function enclosingContext(node: ts.Node, client: string) {
   let inLoop = false;
-  let transaction = false;
+  let transaction = client === "trx";
   let scope = 0;
   for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
     if (ts.isIterationStatement(ancestor, false)) inLoop = true;

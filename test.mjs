@@ -242,11 +242,14 @@ test("resolves static string templates in table names", () => {
 
 import { Catalog } from "./src/catalog.ts";
 import { QueryReview } from "./src/query-review.ts";
-import { parseTableReference } from "./src/reader/query-shape.ts";
+import { TableReference } from "./src/reader/query-shape.ts";
 
-test("table references split off their alias", () => {
-  assert.deepEqual(parseTableReference("items as i"), { name: "items", alias: "i" });
-  assert.deepEqual(parseTableReference('"orders" o'), { name: "orders", alias: "o" });
+test("a quoted table recognizes its alias in projections and its full name in predicates", () => {
+  const table = TableReference.main('"orders" o');
+  assert.equal(table.name, "orders");
+  assert.ok(table.includesProjection("o.id"));
+  assert.ok(table.includesPredicate("orders.id"));
+  assert.ok(!table.includesProjection("other.id"));
 });
 
 test("unique indexes are never reported as redundant", () => {
@@ -282,4 +285,23 @@ test("only the second write of a function is flagged as a multi-write", () => {
   const review = new QueryReview("postgres");
   const flagged = queries.map((query) => review.inspect(query).some((f) => f.rule === "multi-write"));
   assert.deepEqual(flagged, [false, true, false]);
+});
+
+test("aliased joins keep foreign lookup columns separate from the main table", () => {
+  const [query] = audit(
+    "db('items as i').join('orders as o', 'o.id', 'i.order').select('i.sku', 'o.id').where('i.id', 1)",
+  ).queries;
+  assert.deepEqual(query.projections, ["sku"]);
+  assert.deepEqual(query.columns, ["id"]);
+  assert.deepEqual(query.lookups, [{ table: "orders", column: "id" }]);
+});
+
+test("coverage gaps follow the query reading order without exposing raw predicates", () => {
+  const report = audit("const q = db('items').withSchema(schema).whereRaw('private').join(other, 'a', 'b')");
+  assert.deepEqual(
+    report.gaps.map((gap) => gap.reason),
+    ["Dynamic schema", "Raw expression", "Dynamic join", "Stored builder may be extended elsewhere"],
+  );
+  assert.equal(report.queries[0].filtered, true);
+  assert.doesNotMatch(JSON.stringify(report), /private/);
 });
