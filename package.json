@@ -1,0 +1,33 @@
+{
+  "name": "orm-analyzer",
+  "version": "0.1.0",
+  "description": "Review Knex 3 queries and index coverage offline",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "orm-analyzer": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "PUBLISHING.md"
+  ],
+  "scripts": {
+    "lint": "biome lint src test.mjs",
+    "format": "biome format --write src test.mjs",
+    "check": "biome check --error-on-warnings src test.mjs && tsc --noEmit && npm test",
+    "test": "node --test test.mjs",
+    "build": "tsc",
+    "prepack": "npm run check && npm run build"
+  },
+  "dependencies": {
+    "typescript": "~5.9.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "^24",
+    "knex": "^3.1.0"
+  }
+}
