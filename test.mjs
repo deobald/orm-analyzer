@@ -239,3 +239,47 @@ test("resolves static string templates in table names", () => {
   const result = audit("const name='stock'; db(`dbo.${name} as s`).first()");
   assert.equal(result.queries[0].table, "dbo.stock");
 });
+
+import { Catalog } from "./src/catalog.ts";
+import { QueryReview } from "./src/query-review.ts";
+import { parseTableReference } from "./src/reader/query-shape.ts";
+
+test("table references split off their alias", () => {
+  assert.deepEqual(parseTableReference("items as i"), { name: "items", alias: "i" });
+  assert.deepEqual(parseTableReference('"orders" o'), { name: "orders", alias: "o" });
+});
+
+test("unique indexes are never reported as redundant", () => {
+  const catalog = new Catalog({
+    tables: {
+      items: {
+        columns: ["sku"],
+        indexes: [
+          { name: "sku_unique", columns: ["sku"], unique: true },
+          { name: "sku_region", columns: ["sku", "region"] },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(catalog.redundantIndexes(), []);
+});
+
+test("partial indexes do not cover general lookups", () => {
+  const catalog = new Catalog({
+    tables: { items: { columns: ["sku"], indexes: [{ name: "live", columns: ["sku"], partial: true }] } },
+  });
+  const [query] = audit("db('items').where('sku',1).first()").queries;
+  assert.deepEqual(
+    catalog.reviewQuery(query).map((f) => f.rule),
+    ["missing-index"],
+  );
+});
+
+test("only the second write of a function is flagged as a multi-write", () => {
+  const { queries } = audit(
+    "async function f(){await db('a').insert({x:1});await db('b').insert({x:1});await db('c').insert({x:1})}",
+  );
+  const review = new QueryReview("postgres");
+  const flagged = queries.map((query) => review.inspect(query).some((f) => f.rule === "multi-write"));
+  assert.deepEqual(flagged, [false, true, false]);
+});

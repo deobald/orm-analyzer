@@ -54,6 +54,6 @@ The TypeScript syntax tree provides local evidence. A query site can be a builde
 
 ## Development
 
-Run `npm ci`, `npm run check`, and `npm run build`. Use `node src/cli.ts --help` during development. Tests compile representative statements with Knex 3 for all three dialects offline. TypeScript is the sole runtime dependency. Use `npm run lint` for diagnostics and `npm run format` to format source and tests. The prepack check verifies formatting, imports, lint, types, and tests.
+Run `mise install` for Node 24, then `npm ci`, `npm run check`, and `npm run build`. Use `node src/cli.ts --help` during development. Tests compile representative statements with Knex 3 for all three dialects offline. TypeScript is the sole runtime dependency. Use `npm run lint` for diagnostics and `npm run format` to format source and tests. The prepack check verifies formatting, imports, lint, types, and tests.
 
 [Publishing to npm](PUBLISHING.md)
